@@ -26,38 +26,39 @@ export default function AdminPage() {
       return;
     }
 
-    let active = true;
-    async function checkSession() {
-      const { data, error: sessionError } = await supabase!.auth.getSession();
-      if (!active) return;
-      if (sessionError) {
-        setError(`Could not check your admin session: ${sessionError.message}`);
-        setLoading(false);
-        return;
-      }
+    const database = supabase;
+    let revision = 0;
+    let timer: ReturnType<typeof setTimeout>;
+    const { data } = database.auth.onAuthStateChange((_event, session) => {
+      const current = ++revision;
+      clearTimeout(timer);
+      setAuthenticated(false);
+      setLoading(Boolean(session));
+      if (!session) return;
 
-      if (data.session) {
-        const { data: isAdmin, error: accessError } = await supabase!.rpc("is_admin");
-        if (!active) return;
-        if (accessError) {
-          setError(`Could not verify admin access: ${accessError.message}`);
-          await supabase!.auth.signOut();
-        } else if (isAdmin) {
-          setAuthenticated(true);
-        } else {
-          setError("This account is not authorized to access the admin console.");
-          await supabase!.auth.signOut();
+      // Supabase auth callbacks must return before calling another client method.
+      timer = setTimeout(async () => {
+        try {
+          const { data: allowed, error: failure } = await database.rpc("is_admin");
+          if (revision !== current) return;
+          if (failure || allowed !== true) {
+            setError(failure ? "Could not verify admin access." :
+              "This account is not authorized to access the admin console.");
+            await database.auth.signOut();
+          } else {
+            setError("");
+            setAuthenticated(true);
+          }
+        } catch {
+          if (revision === current) setError("Could not verify admin access.");
+        } finally {
+          if (revision === current) setLoading(false);
         }
-      }
-      if (active) setLoading(false);
-    }
-
-    void checkSession();
-    const { data } = supabase.auth.onAuthStateChange((_event, session) => {
-      if (!session) setAuthenticated(false);
+      }, 0);
     });
     return () => {
-      active = false;
+      revision++;
+      clearTimeout(timer);
       data.subscription.unsubscribe();
     };
   }, []);
@@ -90,20 +91,13 @@ export default function AdminPage() {
       setError("Configure NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY.");
       return;
     }
-    const { error: authError } = await supabase.auth.signInWithPassword({ email, password });
-    if (authError) setError(authError.message);
-    else {
-      const { data: isAdmin, error: accessError } = await supabase.rpc("is_admin");
-      if (accessError) {
-        await supabase.auth.signOut();
-        setError(`Could not verify admin access: ${accessError.message}`);
-      } else if (!isAdmin) {
-        await supabase.auth.signOut();
-        setError("This account is not authorized to access the admin console.");
-      } else {
-        setAuthenticated(true);
-      }
+    try {
+      const { error: authError } = await supabase.auth.signInWithPassword({ email, password });
+      if (authError) setError(authError.message);
+    } catch {
+      setError("Sign-in is unavailable. Please try again.");
     }
+
   }
 
   async function logout() {
@@ -120,11 +114,11 @@ export default function AdminPage() {
           <div className="admin-logo">FVS</div>
           <small>SECURE ADMINISTRATION</small>
           <h1>Studio Control</h1>
-          <p>Sign in to manage published content.</p>
+          <p>{supabase ? "Sign in to manage published content." : "The admin backend is not configured."}</p>
           <label>Email Address<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} required /></label>
           <label>Password<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} required /></label>
           {error && <div className="admin-error">{error}</div>}
-          <button type="submit">Enter Dashboard</button>
+          <button type="submit" disabled={!supabase}>Enter Dashboard</button>
           {websiteUrl && <a href={websiteUrl}>← Return to website</a>}
         </form>
       </main>
@@ -884,8 +878,43 @@ function TeamManager() {
 
 function InquiryManager() {
   const [items, setItems] = useState<Record<string, unknown>[]>([]);
-  useEffect(() => { supabase?.from("inquiries").select("*").order("created_at", { ascending: false }).then(({ data }) => setItems(data || [])); }, []);
-  return <div className="manager">{items.length ? items.map((item) => <article key={String(item.id)}><div><small>{String(item.email)}{item.phone ? ` · ${String(item.phone)}` : ""} · {item.project_type ? String(item.project_type) : "General inquiry"}</small><h3>{String(item.name)}</h3><p>{String(item.message)}</p></div><button onClick={async () => { await supabase?.from("inquiries").update({ is_read: true, status: "read" }).eq("id", item.id); setItems((current) => current.map((entry) => entry.id === item.id ? { ...entry, is_read: true } : entry)); }}>Mark read</button></article>) : <div className="empty-state">No inquiries received.</div>}</div>;
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    async function load() {
+      try {
+        const result = await supabase!.from("inquiries").select("*").order("created_at", { ascending: false });
+        if (result.error) throw result.error;
+        if (active) setItems(result.data || []);
+      } catch {
+        if (active) setError("Could not load inquiries. Refresh to retry.");
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+    void load();
+    return () => { active = false; };
+  }, []);
+  async function markRead(id: unknown) {
+    const result = await supabase!.from("inquiries").update({ is_read: true, status: "read" }).eq("id", id);
+    if (result.error) {
+      setError("Could not mark the inquiry as read.");
+      return;
+    }
+    setItems(current => current.map(item => item.id === id ? { ...item, is_read: true } : item));
+    setError("");
+  }
+  if (loading) return <p role="status">Loading inquiries…</p>;
+  return <div className="manager">
+    {error && <p role="alert">{error}</p>}
+    {items.map(item => <article key={String(item.id)}>
+      <div><small>{String(item.email)}{item.phone ? ` · ${String(item.phone)}` : ""} · {String(item.project_type || "General inquiry")}</small>
+        <h3>{String(item.name)}</h3><p>{String(item.message)}</p></div>
+      <button disabled={Boolean(item.is_read)} onClick={() => void markRead(item.id)}>{item.is_read ? "Read" : "Mark read"}</button>
+    </article>)}
+    {!items.length && !error && <div className="empty-state">No inquiries received.</div>}
+  </div>;
 }
 
 function SettingsManager() {
