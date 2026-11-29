@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "prebuild": "node scripts/check-inquiry-config.cjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.49.1",
@@ -17,9 +18,11 @@
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.6.1",
     "@types/node": "^22.13.4",
     "@types/react": "^19.0.8",
     "@types/react-dom": "^19.0.3",
+    "jsdom": "26.1.0",
     "typescript": "^5.7.3"
   },
   "overrides": {
