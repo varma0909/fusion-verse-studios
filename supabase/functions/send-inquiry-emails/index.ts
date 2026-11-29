@@ -23,6 +23,7 @@ function respond(status: number, body: Record<string, unknown>) {
 
 async function sendEmail(
   apiKey: string,
+  idempotencyKey: string,
   payload: Record<string, unknown>,
 ): Promise<boolean> {
   try {
@@ -30,6 +31,7 @@ async function sendEmail(
       method: "POST",
       headers: {
         Authorization: `Bearer ${apiKey}`,
+        "Idempotency-Key": idempotencyKey,
         "Content-Type": "application/json",
       },
       body: JSON.stringify(payload),
@@ -151,14 +153,14 @@ Deno.serve(async (request: Request) => {
   ].join("\n");
 
   const [adminEmailSent, confirmationEmailSent] = await Promise.all([
-    sendEmail(resendApiKey, {
+    sendEmail(resendApiKey, `inquiry/${body.submission_token}/studio`, {
       from: emailFrom,
       to: [inquiryTo],
       reply_to: inquiry.email,
       subject: `New project inquiry from ${inquiry.name}`,
       text: adminText,
     }),
-    sendEmail(resendApiKey, {
+    sendEmail(resendApiKey, `inquiry/${body.submission_token}/confirmation`, {
       from: emailFrom,
       to: [inquiry.email],
       subject: "Thanks for your inquiry | Fusion Verse Studios",
