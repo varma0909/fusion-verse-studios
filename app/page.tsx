@@ -296,27 +296,6 @@ export default function Home() {
       attempt.current = null;
       setSubmitted(true);
       form.reset();
-
-      try {
-        const { error: emailError } = await supabase.functions.invoke(
-          "send-inquiry-emails",
-          {
-            body: {
-              submission_token: submissionToken,
-            },
-          }
-        );
-
-        if (emailError) {
-          setSubmissionError(
-            "Your inquiry was saved, but email notifications could not be sent."
-          );
-        }
-      } catch {
-        setSubmissionError(
-          "Your inquiry was saved, but email notifications could not be sent."
-        );
-      }
     } catch (error) {
       setSubmissionError(
         error instanceof Error
