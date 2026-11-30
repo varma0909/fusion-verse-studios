@@ -18,7 +18,9 @@ export default function AdminPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
-  const [counts, setCounts] = useState({ projects: 0, drafts: 0, brands: 0, team: 0, inquiries: 0 });
+  const [counts, setCounts] = useState({ projects: 0, drafts: 0, brands: 0, team: 0 });
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [inquiryVersion, setInquiryVersion] = useState(0);
 
   useEffect(() => {
     if (!supabase) {
@@ -66,23 +68,38 @@ export default function AdminPage() {
   useEffect(() => {
     if (!authenticated || !supabase) return;
     async function loadCounts() {
-      const [published, drafts, brands, team, inquiries] = await Promise.all([
+      const [published, drafts, brands, team] = await Promise.all([
         supabase!.from("projects").select("id", { count: "exact", head: true }).eq("published", true),
         supabase!.from("projects").select("id", { count: "exact", head: true }).eq("published", false),
         supabase!.from("brands").select("id", { count: "exact", head: true }),
         supabase!.from("team_members").select("id", { count: "exact", head: true }),
-        supabase!.from("inquiries").select("id", { count: "exact", head: true }).eq("is_read", false),
       ]);
       setCounts({
         projects: published.count || 0,
         drafts: drafts.count || 0,
         brands: brands.count || 0,
         team: team.count || 0,
-        inquiries: inquiries.count || 0,
       });
     }
     loadCounts();
   }, [authenticated]);
+
+  useEffect(() => {
+    if (!authenticated || !supabase) return;
+    const database = supabase;
+    let active = true;
+    async function refreshUnread() {
+      try {
+        const { count, error } = await database.from("inquiries")
+          .select("id", { count: "exact", head: true }).eq("is_read", false);
+        if (active && !error && count !== null) setUnreadCount(count);
+      } catch {
+        // Keep the previous count when the refresh fails.
+      }
+    }
+    void refreshUnread();
+    return () => { active = false; };
+  }, [authenticated, inquiryVersion, section]);
 
   async function login(event: FormEvent) {
     event.preventDefault();
@@ -143,7 +160,7 @@ export default function AdminPage() {
           {menu.map(({ name, icon: Icon }) => (
             <button className={section === name ? "active" : ""} onClick={() => setSection(name)} key={name}>
               <Icon size={18} /> {name}
-              {name === "Inquiries" && counts.inquiries > 0 && <b>{counts.inquiries}</b>}
+              {name === "Inquiries" && unreadCount > 0 && <b>{unreadCount}</b>}
             </button>
           ))}
         </nav>
@@ -164,7 +181,7 @@ export default function AdminPage() {
               <article><small>Team Members</small><strong>{counts.team}</strong><span>Studio profiles</span></article>
             </div>
             <div className="dashboard-panels">
-              <article><div><small>Recent Inquiries</small><b>{counts.inquiries} unread</b></div><p>Open the inquiry manager to review and respond to new project requests.</p><button onClick={() => setSection("Inquiries")}>Open inbox</button></article>
+              <article><div><small>Recent Inquiries</small><b>{unreadCount} unread</b></div><p>Open the inquiry manager to review and respond to new project requests.</p><button onClick={() => setSection("Inquiries")}>Open inbox</button></article>
               <article><div><small>Content Status</small><b>Production ready</b></div><p>Your public website is connected to the Supabase content database.</p><button onClick={() => setSection("Projects")}>Manage projects</button></article>
             </div>
           </div>
@@ -179,7 +196,7 @@ export default function AdminPage() {
             {section === "Projects" && <ProjectManager />}
             {section === "Brands" && <BrandManager />}
             {section === "Team" && <TeamManager />}
-            {section === "Inquiries" && <InquiryManager />}
+            {section === "Inquiries" && <InquiryManager onRead={() => setInquiryVersion(value => value + 1)} />}
             {section === "Settings" && <SettingsManager />}
           </div>
         )}
@@ -876,10 +893,11 @@ function TeamManager() {
   return <div className="manager"><button className="add-button" onClick={addMember}>+ Add Team Member</button>{items.length ? items.map((item) => <article key={String(item.id)}><div><small>{String(item.role)}</small><h3>{String(item.name)}</h3></div><button onClick={async () => { await supabase?.from("team_members").delete().eq("id", item.id); setItems((current) => current.filter((entry) => entry.id !== item.id)); }}>Remove</button></article>) : <div className="empty-state">No team profiles yet.</div>}</div>;
 }
 
-function InquiryManager() {
+function InquiryManager({ onRead }: { onRead: () => void }) {
   const [items, setItems] = useState<Record<string, unknown>[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [marking, setMarking] = useState<Set<string>>(() => new Set());
   useEffect(() => {
     let active = true;
     async function load() {
@@ -896,14 +914,25 @@ function InquiryManager() {
     void load();
     return () => { active = false; };
   }, []);
-  async function markRead(id: unknown) {
-    const result = await supabase!.from("inquiries").update({ is_read: true, status: "read" }).eq("id", id);
-    if (result.error) {
-      setError("Could not mark the inquiry as read.");
-      return;
-    }
-    setItems(current => current.map(item => item.id === id ? { ...item, is_read: true } : item));
+  async function markRead(id: string) {
+    if (marking.has(id)) return;
+    setMarking(current => new Set(current).add(id));
     setError("");
+    try {
+      const { data, error } = await supabase!.from("inquiries")
+        .update({ is_read: true }).eq("id", id).select("id, is_read").single();
+      if (error || data?.is_read !== true) throw new Error("Read status not confirmed");
+      setItems(current => current.map(item => item.id === id ? { ...item, is_read: true } : item));
+      onRead();
+    } catch {
+      setError("Could not mark the inquiry as read. Please try again.");
+    } finally {
+      setMarking(current => {
+        const remaining = new Set(current);
+        remaining.delete(id);
+        return remaining;
+      });
+    }
   }
   if (loading) return <p role="status">Loading inquiries…</p>;
   return <div className="manager">
@@ -911,7 +940,9 @@ function InquiryManager() {
     {items.map(item => <article key={String(item.id)}>
       <div><small>{String(item.email)}{item.phone ? ` · ${String(item.phone)}` : ""} · {String(item.project_type || "General inquiry")}</small>
         <h3>{String(item.name)}</h3><p>{String(item.message)}</p></div>
-      <button disabled={Boolean(item.is_read)} onClick={() => void markRead(item.id)}>{item.is_read ? "Read" : "Mark read"}</button>
+      <button disabled={Boolean(item.is_read) || marking.has(String(item.id))} onClick={() => void markRead(String(item.id))}>
+        {item.is_read ? "Read" : marking.has(String(item.id)) ? "Marking…" : "Mark read"}
+      </button>
     </article>)}
     {!items.length && !error && <div className="empty-state">No inquiries received.</div>}
   </div>;
