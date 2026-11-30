@@ -1,17 +1,15 @@
 
 "use client";
 
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowRight,
-  Film,
   Menu,
-  Play,
   X,
 } from "lucide-react";
 
-import { supabase } from "@/lib/supabase";
+import { supabase as client } from "@/lib/supabase";
 import { DEFAULT_CONTACT_EMAIL } from "@/lib/constants";
 import type {
   Brand,
@@ -68,12 +66,24 @@ const heroSlides = [
 ];
 
 export default function Home() {
+  const supabase = client;
+  const attempt = useRef<{ draft: string; token: string } | null>(null);
+  const busy = useRef(false);
+  const [sending, setSending] = useState(false);
+  const [motion, setMotion] = useState(false);
+  useEffect(() => {
+    const preference = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const update = () => setMotion(!preference.matches);
+    update();
+    preference.addEventListener("change", update);
+    return () => preference.removeEventListener("change", update);
+  }, []);
   const [menuOpen, setMenuOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
 
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectsLoading, setProjectsLoading] = useState(true);
-  const [projectError, setProjectError] = useState("");
+
 
   const [brands, setBrands] = useState<Brand[]>([]);
   const [team, setTeam] = useState<TeamMember[]>([]);
@@ -88,7 +98,7 @@ export default function Home() {
   // Fetch published projects from Supabase
   useEffect(() => {
     if (!supabase) {
-      setProjectError("Unable to connect to the project database.");
+
       setProjectsLoading(false);
       return;
     }
@@ -97,7 +107,7 @@ export default function Home() {
 
     const loadProjects = async () => {
       setProjectsLoading(true);
-      setProjectError("");
+
 
       try {
         const { data, error } = await supabase
@@ -109,7 +119,7 @@ export default function Home() {
         if (error) {
           console.error("PROJECT FETCH ERROR:", error);
           if (mounted) {
-            setProjectError(error.message);
+
             setProjects([]);
           }
           return;
@@ -124,9 +134,7 @@ export default function Home() {
         console.error("PROJECT FETCH FAILED:", error);
 
         if (mounted) {
-          setProjectError(
-            "Unable to load projects. Please try again later."
-          );
+          setProjects([]);
         }
       } finally {
         if (mounted) {
@@ -169,12 +177,13 @@ export default function Home() {
 
     let mounted = true;
 
+    const database = supabase;
     async function loadWebsiteData() {
       const [brandResult, teamResult, settingsResult] =
         await Promise.all([
-          supabase.from("brands").select("*").order("position"),
-          supabase.from("team_members").select("*").order("position"),
-          supabase
+          database.from("brands").select("*").order("position"),
+          database.from("team_members").select("*").order("position"),
+          database
             .from("site_settings")
             .select("*")
             .eq("id", 1)
@@ -228,7 +237,7 @@ export default function Home() {
   useEffect(() => {
     const currentSlide = heroSlides[heroSlide];
 
-    if (!currentSlide) return;
+    if (!motion || !currentSlide) return;
 
     // Video handles its own next-slide transition.
     const timer = window.setTimeout(() => {
@@ -236,12 +245,13 @@ export default function Home() {
     }, 30000);
 
     return () => window.clearTimeout(timer);
-  }, [heroSlide]);
+  }, [heroSlide, motion]);
 
   // Contact inquiry submission
   async function submitInquiry(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
+    if (busy.current) return;
     const form = event.currentTarget;
     const data = new FormData(form);
 
@@ -256,7 +266,13 @@ export default function Home() {
     }
 
     try {
-      const submissionToken = crypto.randomUUID();
+      busy.current = true;
+      setSending(true);
+      const draft = JSON.stringify(Array.from(data.entries()));
+      if (attempt.current?.draft !== draft) {
+        attempt.current = { draft, token: crypto.randomUUID() };
+      }
+      const submissionToken = attempt.current.token;
 
       const { error } = await supabase.from("inquiries").insert({
         name: data.get("name"),
@@ -268,42 +284,27 @@ export default function Home() {
         submission_token: submissionToken,
       });
 
-      if (error) {
+      const alreadySaved = error?.code === "23505" &&
+        error.message.includes("inquiries_submission_token_idx");
+      if (error && !alreadySaved) {
         setSubmissionError(
-          `We couldn't submit your inquiry: ${error.message}`
+          "We could not confirm receipt. Please retry this form."
         );
         return;
       }
 
+      attempt.current = null;
       setSubmitted(true);
       form.reset();
-
-      try {
-        const { error: emailError } = await supabase.functions.invoke(
-          "send-inquiry-emails",
-          {
-            body: {
-              submission_token: submissionToken,
-            },
-          }
-        );
-
-        if (emailError) {
-          setSubmissionError(
-            "Your inquiry was saved, but email notifications could not be sent."
-          );
-        }
-      } catch {
-        setSubmissionError(
-          "Your inquiry was saved, but email notifications could not be sent."
-        );
-      }
     } catch (error) {
       setSubmissionError(
         error instanceof Error
-          ? `We couldn't submit your inquiry: ${error.message}`
+          ? "We could not confirm receipt. Please retry this form."
           : `Please email ${DEFAULT_CONTACT_EMAIL}.`
       );
+    } finally {
+      busy.current = false;
+      setSending(false);
     }
   }
 
@@ -313,12 +314,9 @@ export default function Home() {
     "IMAGINATION.\nREIMAGINED\nTHROUGH AI."
   ).split(/\r?\n/);
 
-  const visibleProjects =
-    activeCategory === "All"
-      ? projects
-      : projects.filter(
-          (project) => project.category === activeCategory
-        );
+  const visibleProjects = projects.filter(project =>
+    activeCategory === "All" || project.category === activeCategory
+  );
 
   return (
     <main>
@@ -338,16 +336,18 @@ export default function Home() {
         <button
           className="menu-toggle"
           onClick={() => setMenuOpen(!menuOpen)}
+          aria-expanded={menuOpen}
+          aria-controls="site-navigation"
           aria-label="Toggle menu"
         >
           {menuOpen ? <X /> : <Menu />}
         </button>
 
-        <div className={menuOpen ? "nav-links nav-open" : "nav-links"}>
+        <div id="site-navigation" className={menuOpen ? "nav-links nav-open" : "nav-links"}>
           <a href="#about" onClick={() => setMenuOpen(false)}>About</a>
           <a href="#services" onClick={() => setMenuOpen(false)}>Services</a>
           <a href="#works" onClick={() => setMenuOpen(false)}>Our Works</a>
-          <a href="#team" onClick={() => setMenuOpen(false)}>Studio</a>
+          {team.length > 0 && <a href="#team" onClick={() => setMenuOpen(false)}>Studio</a>}
           <a
             className="nav-cta"
             href="#contact"
@@ -370,7 +370,7 @@ export default function Home() {
               backgroundImage: `url("${slide.poster}")`,
             }}
           >
-            {heroSlide === index && (
+            {motion && heroSlide === index && (
               <video
                 muted
                 autoPlay
@@ -420,6 +420,7 @@ export default function Home() {
           </p>
 
           <div className="hero-actions">
+            <button className="button button-ghost" onClick={() => setMotion(!motion)}>{motion ? "Pause showreel" : "Play showreel"}</button>
             <a className="button button-primary" href="#works">
               Explore Our Works <ArrowRight size={17} />
             </a>
@@ -547,6 +548,7 @@ export default function Home() {
                 activeCategory === category ? "active" : ""
               }
               onClick={() => setActiveCategory(category)}
+              aria-pressed={activeCategory === category}
               key={category}
             >
               {category}
@@ -561,44 +563,22 @@ export default function Home() {
           </div>
         )}
 
-        {/* DATABASE ERROR */}
-        {!projectsLoading && projectError && (
-          <div className="project-empty" role="alert">
-            <h3>Unable to load projects</h3>
-            <p>{projectError}</p>
-            <button
-              className="button button-primary"
-              onClick={() => window.location.reload()}
-            >
-              Retry <ArrowRight size={17} />
-            </button>
-          </div>
-        )}
-
         {/* PROJECTS */}
         {!projectsLoading &&
-          !projectError &&
           visibleProjects.length > 0 && (
             <div className="project-grid">
               {visibleProjects.map((project) => (
                 <article className="project-card" key={project.id}>
-                  <div
-                    className="project-image"
-                    style={{
-                      backgroundImage: `url("${
-                        project.thumbnail_url || projectImages[0]
-                      }")`,
-                    }}
-                  >
-                    <span>
-                      <Play fill="currentColor" size={18} />
-                      View project
-                    </span>
-                  </div>
-
+                  {project.video_url ? (
+                    <video className="work-media" controls playsInline preload="none"
+                      poster={project.thumbnail_url || undefined} src={project.video_url}
+                      aria-label={project.title} />
+                  ) : project.thumbnail_url && (
+                    <img className="work-media" src={project.thumbnail_url} alt="" loading="lazy" />
+                  )}
                   <div className="project-meta">
                     <small>
-                      {project.category} · {project.year || ""}
+                      {project.category}{project.year && ` · ${project.year}`}
                     </small>
                     <h3>{project.title}</h3>
                   </div>
@@ -607,38 +587,29 @@ export default function Home() {
             </div>
           )}
 
-        {/* NO PROJECTS */}
-        {!projectsLoading &&
-          !projectError &&
-          visibleProjects.length === 0 && (
-            <div className="project-empty">
-              {projects.length === 0 ? (
-                <>
-                  <h3>Our next creation is on its way.</h3>
-                  <p>
-                    We are preparing something extraordinary.
-                    Check back soon to explore our latest work.
-                  </p>
-                </>
-              ) : (
-                <>
-                  <h3>No projects in this category yet.</h3>
-                  <p>
-                    Explore other categories to discover our work.
-                  </p>
-                  <button
-                    className="button button-primary"
-                    onClick={() => setActiveCategory("All")}
-                  >
-                    View All Projects <ArrowRight size={17} />
-                  </button>
-                </>
-              )}
-            </div>
-          )}
+        {!projectsLoading && projects.length === 0 && (
+          <div className="project-grid coming-soon">
+            {[0, 1, 2].map((item) => (
+              <article className="project-card" key={item}>
+                <div className="project-image" style={{ backgroundImage: `url("${projectImages[item]}")` }}>
+                  <div className="coming"><span>Featured Project</span><strong>COMING SOON</strong></div>
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+        {!projectsLoading && projects.length > 0 && visibleProjects.length === 0 && (
+          <div className="project-empty">
+            <h3>No projects in this category yet.</h3>
+            <button className="button button-primary" onClick={() => setActiveCategory("All")}>
+              View All Projects
+            </button>
+          </div>
+        )}
       </section>
 
       {/* PARTNERS */}
+      {brands.length > 0 && (
       <section className="partners section" id="partners">
         <div className="partners-head">
           <div className="section-index">04 / COLLABORATIONS</div>
@@ -648,35 +619,25 @@ export default function Home() {
           </h2>
         </div>
 
-        {brands.length > 0 ? (
           <div className="brand-grid">
             {brands.map((brand) => (
               <a
-                href={brand.website_url || "#"}
+                href={brand.website_url || undefined}
                 target="_blank"
                 rel="noreferrer"
                 key={brand.id}
               >
                 {brand.logo_url ? (
                   <img src={brand.logo_url} alt={brand.name} />
-                ) : (
-                  <strong>{brand.name}</strong>
-                )}
+                ) : <strong>{brand.name}</strong>}
               </a>
             ))}
           </div>
-        ) : (
-          <div className="brand-grid">
-            {[1, 2, 3, 4, 5, 6].map((item) => (
-              <div key={item}>
-                <span>PARTNER / 0{item}</span>
-              </div>
-            ))}
-          </div>
-        )}
       </section>
+      )}
 
       {/* TEAM */}
+      {team.length > 0 && (
       <section className="team section" id="team">
         <div className="section-heading">
           <div>
@@ -687,7 +648,6 @@ export default function Home() {
           </div>
         </div>
 
-        {team.length > 0 ? (
           <div className="team-grid">
             {team.map((member) => (
               <article className="team-card" key={member.id}>
@@ -701,21 +661,8 @@ export default function Home() {
               </article>
             ))}
           </div>
-        ) : (
-          <div className="team-placeholder">
-            <div className="silhouette">
-              <Film />
-            </div>
-            <div>
-              <small>THE STUDIO</small>
-              <h3>Building our creative collective.</h3>
-              <p>
-                Team profiles are managed through the studio dashboard.
-              </p>
-            </div>
-          </div>
-        )}
       </section>
+      )}
 
       {/* CONTACT */}
       <section className="contact section" id="contact">
@@ -734,6 +681,14 @@ export default function Home() {
           </p>
         </div>
 
+        {!supabase ? (
+          <div className="contact-form">
+            <p>The inquiry form is temporarily unavailable. Email the studio to start a project.</p>
+            <a className="button button-primary" href={`mailto:${DEFAULT_CONTACT_EMAIL}`}>
+              {DEFAULT_CONTACT_EMAIL}
+            </a>
+          </div>
+        ) : (
         <form className="contact-form" onSubmit={submitInquiry}>
           <div className="form-row">
             <label>
@@ -804,11 +759,12 @@ export default function Home() {
             </p>
           )}
 
-          <button className="button button-primary" type="submit">
-            {submitted ? "Inquiry Sent" : "Submit Inquiry"}
+          <button className="button button-primary" type="submit" disabled={sending}>
+            {sending ? "Sending…" : submitted ? "Inquiry Sent" : "Submit Inquiry"}
             <ArrowRight size={17} />
           </button>
         </form>
+        )}
       </section>
 
       {/* FOOTER */}
@@ -837,6 +793,7 @@ export default function Home() {
 
         <div className="footer-links">
           <small>Connect</small>
+          <a href={`mailto:${siteSettings?.contact_email || DEFAULT_CONTACT_EMAIL}`}>{siteSettings?.contact_email || DEFAULT_CONTACT_EMAIL}</a>
           {siteSettings?.linkedin_url && (
             <a href={siteSettings.linkedin_url} target="_blank" rel="noreferrer">
               LinkedIn

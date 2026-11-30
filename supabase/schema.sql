@@ -99,6 +99,15 @@ alter table public.inquiries enable row level security;
 alter table public.site_settings enable row level security;
 alter table public.admin_users enable row level security;
 
+-- RLS policies filter rows after PostgreSQL checks table privileges.
+grant usage on schema public to anon, authenticated, service_role;
+grant select on public.projects, public.brands, public.team_members, public.site_settings to anon, authenticated;
+grant insert (name, email, phone, company, project_type, message, submission_token)
+  on public.inquiries to anon, authenticated;
+grant select, update, delete on public.inquiries to authenticated;
+grant select on public.inquiries to service_role;
+grant insert, update, delete on public.projects, public.brands, public.team_members, public.site_settings to authenticated;
+
 revoke all on table public.admin_users from anon, authenticated;
 
 create or replace function public.is_admin()
@@ -150,19 +159,19 @@ create policy "Anyone can submit inquiries"
 on public.inquiries for insert with check (true);
 
 create policy "Admins manage projects"
-on public.projects for all using ((select public.is_admin())) with check ((select public.is_admin()));
+on public.projects for all to authenticated using ((select public.is_admin())) with check ((select public.is_admin()));
 create policy "Admins manage brands"
-on public.brands for all using ((select public.is_admin())) with check ((select public.is_admin()));
+on public.brands for all to authenticated using ((select public.is_admin())) with check ((select public.is_admin()));
 create policy "Admins manage team"
-on public.team_members for all using ((select public.is_admin())) with check ((select public.is_admin()));
+on public.team_members for all to authenticated using ((select public.is_admin())) with check ((select public.is_admin()));
 create policy "Admins manage inquiries"
-on public.inquiries for select using ((select public.is_admin()));
+on public.inquiries for select to authenticated using ((select public.is_admin()));
 create policy "Admins update inquiries"
-on public.inquiries for update using ((select public.is_admin())) with check ((select public.is_admin()));
+on public.inquiries for update to authenticated using ((select public.is_admin())) with check ((select public.is_admin()));
 create policy "Admins delete inquiries"
-on public.inquiries for delete using ((select public.is_admin()));
+on public.inquiries for delete to authenticated using ((select public.is_admin()));
 create policy "Admins manage settings"
-on public.site_settings for all using ((select public.is_admin())) with check ((select public.is_admin()));
+on public.site_settings for all to authenticated using ((select public.is_admin())) with check ((select public.is_admin()));
 
 insert into storage.buckets (id, name, public)
 values ('media', 'media', true)
@@ -171,8 +180,8 @@ on conflict (id) do update set public = true;
 create policy "Public media read"
 on storage.objects for select using (bucket_id = 'media');
 create policy "Admin media upload"
-on storage.objects for insert with check (bucket_id = 'media' and (select public.is_admin()));
+on storage.objects for insert to authenticated with check (bucket_id = 'media' and (select public.is_admin()));
 create policy "Admin media update"
-on storage.objects for update using (bucket_id = 'media' and (select public.is_admin()));
+on storage.objects for update to authenticated using (bucket_id = 'media' and (select public.is_admin()));
 create policy "Admin media delete"
-on storage.objects for delete using (bucket_id = 'media' and (select public.is_admin()));
+on storage.objects for delete to authenticated using (bucket_id = 'media' and (select public.is_admin()));

@@ -230,3 +230,7 @@ footer { min-height:330px; display:grid; grid-template-columns:2fr 1fr 1fr; gap:
   .footer-brand { grid-column:1/-1; }
   .footer-bottom { left:20px; right:20px; flex-direction:column; gap:8px; }
 }
+
+.work-media { display:block; width:100%; aspect-ratio:16/9; object-fit:contain; background:#080812; }
+.hero-actions { flex-wrap:wrap; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior:auto; } *, *::before, *::after { animation-duration:.01ms !important; transition-duration:.01ms !important; } }
