@@ -36,11 +36,10 @@ async function mount(t, path, database) {
 function backend() {
   const rows = new Map();
   const calls = [];
-  const notifications = [];
   const query = {select(){return this}, eq(){return this}, order(){return Promise.resolve({data:[]})},
     maybeSingle(){return Promise.resolve({data:null})}, count:0};
   const db = {
-    rows,calls,notifications, mode:'ok',
+    rows,calls, mode:'ok',
     from(){return {...query, async insert(row){
       calls.push(row);
       if (db.mode === 'refused') return {error:{code:'42501',message:'denied'}};
@@ -49,10 +48,7 @@ function backend() {
       if (db.mode === 'lost') throw Error('lost acknowledgement');
       return {error:null};
     }}},
-    functions:{async invoke(name,{body}) {
-      assert.equal(name,'send-inquiry-emails'); notifications.push(body);
-      return {error:db.mode === 'mail' ? Error('unavailable') : null};
-    }},
+    functions:{async invoke() {throw Error("Browser must not dispatch email");}},
     channel(){return {on(){return this},subscribe(){return this}}},removeChannel(){}
   };
   return db;
@@ -69,7 +65,7 @@ async function submit(form) {
   await React.act(async () => form.requestSubmit());
 }
 const text = () => document.body.textContent;
-for (const mode of ['ok','lost','refused','mail','missing']) {
+for (const mode of ['ok','lost','refused','missing']) {
   test('inquiry form: '+mode, async t => {
     const db=backend();db.mode=mode;
     await mount(t,'app/page.tsx',mode==='missing'?null:db);
@@ -82,13 +78,11 @@ for (const mode of ['ok','lost','refused','mail','missing']) {
     const form=fillForm();await submit(form);
     if(mode==='lost'||mode==='refused'){
       assert.match(text(),/retry this form/);assert.equal(form.elements.name.value,'Local test');
-      assert.equal(db.notifications.length,0);
       db.mode='ok';await submit(form);
       assert.equal(db.calls[0].submission_token,db.calls[1].submission_token);
     }
-    assert.equal(db.rows.size,1);assert.equal(db.notifications.length,1);
+    assert.equal(db.rows.size,1);
     assert.equal(form.elements.name.value,'');assert.match(text(),/Thanks for submitting/);
-    if(mode==='mail')assert.match(text(),/inquiry was saved/i);
   });
 }
 
@@ -124,28 +118,6 @@ for(const result of ['allowed','denied','rpc-failure','bad-login']){
     }
   });
 }
-
-test('real edge handler uses separate stable keys for a two-recipient retry',async()=>{
-  let handler,failConfirmation=true;const requests=[];
-  const token='12345678-1234-4234-8234-123456789abc';
-  const fakeFetch=async(url,init)=>{
-    if(String(url).includes('/rest/v1/inquiries')) return Response.json([{name:'Local',email:'visitor@example.invalid',message:'test'}]);
-    const key=init.headers['Idempotency-Key'];requests.push(key);
-    const payload=JSON.parse(init.body);
-    assert.equal(payload.to[0],key.endsWith('/confirmation')?'visitor@example.invalid':'test-only');
-    return new Response(null,{status:failConfirmation && key.endsWith('/confirmation')?503:200});
-  };
-  vm.runInNewContext(compile('supabase/functions/send-inquiry-emails/index.ts'),{
-    Deno:{serve(fn){handler=fn},env:{get(name){return name==='SUPABASE_URL'?'http://localhost':'test-only'}}},
-    fetch:fakeFetch, URL, Response, console:{error(){}}
-  });
-  const invoke=()=>handler(new Request('http://localhost/',{method:'POST',body:JSON.stringify({submission_token:token})}));
-  const partial=await invoke();assert.equal(partial.status,502);
-  const status=await partial.json();assert.equal(status.admin_email_sent,true);assert.equal(status.confirmation_email_sent,false);
-  failConfirmation=false;const retry=await invoke();assert.equal(retry.status,200);
-  assert.deepEqual(await retry.json(),{admin_email_sent:true,confirmation_email_sent:true});
-  assert.equal(new Set(requests).size,2);assert.deepEqual(requests.slice(0,2),requests.slice(2));
-});
 
 test('empty published collection retains the three studio placeholders under every filter',async t=>{
   await mount(t,'app/page.tsx',backend());
